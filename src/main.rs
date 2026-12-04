@@ -3,28 +3,34 @@ use bevy::{
     prelude::*,
     window::WindowResized,
 };
+use bevy_rapier2d::prelude::*;
 
-const SPEED: f32 = 25.0;
-const UP_VEC: Vec2 = Vec2::new(0., SPEED);
-const DOWN_VEC: Vec2 = Vec2::new(0., -SPEED);
+const PIXELS_PER_METER: f32 = 100.;
+const PADDLE_SPEED: f32 = PIXELS_PER_METER * 4.;
+const BALL_SPEED: f32 = PIXELS_PER_METER * 2.;
+const UP_VEC: Vec2 = Vec2::new(0., PADDLE_SPEED);
+const DOWN_VEC: Vec2 = Vec2::new(0., -PADDLE_SPEED);
 const ZERO_VEC: Vec2 = Vec2::new(0., 0.);
 const PADDLE_BASE_SIZE: Vec2 = Vec2::new(0.20, 1.40);
 const PADDLE_SCALE: f32 = 200.;
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Debug)]
 enum Player {
     One,
     Two,
 }
 
-#[derive(Component, Default)]
-struct Velocity(Vec2);
-
-#[derive(Component)]
+#[derive(Component, Debug)]
 struct Paddle {
     size: Vec2,
     color: Color,
     player: Player,
+}
+
+#[derive(Component)]
+struct Ball {
+    radius: f32,
+    color: Color,
 }
 
 pub fn main() {
@@ -38,8 +44,12 @@ pub fn main() {
             }),
             ..default()
         }))
+        .add_plugins(RapierPhysicsPlugin::<NoUserData>::pixels_per_meter(
+            PIXELS_PER_METER,
+        ))
+        .add_plugins(RapierDebugRenderPlugin::default())
         .add_systems(Startup, setup)
-        .add_systems(FixedUpdate, (handle_input, move_paddles).chain())
+        .add_systems(FixedUpdate, handle_input)
         .add_systems(Update, resize)
         .run();
 }
@@ -50,6 +60,27 @@ fn setup(
     mut materials: ResMut<Assets<ColorMaterial>>,
     window: Single<&Window>,
 ) {
+    let resolution = &window.resolution;
+    commands.spawn((
+        RigidBody::Fixed,
+        Collider::cuboid(resolution.width() / 2., 0.),
+        Transform::from_xyz(0., resolution.height() / 2., 0.),
+    ));
+    commands.spawn((
+        RigidBody::Fixed,
+        Collider::cuboid(resolution.width() / 2., 0.),
+        Transform::from_xyz(0., -resolution.height() / 2., 0.),
+    ));
+    commands.spawn((
+        RigidBody::Fixed,
+        Collider::cuboid(0., resolution.height() / 2.),
+        Transform::from_xyz(-resolution.width() / 2., 0., 0.),
+    ));
+    commands.spawn((
+        RigidBody::Fixed,
+        Collider::cuboid(0., resolution.height() / 2.),
+        Transform::from_xyz(resolution.width() / 2., 0., 0.),
+    ));
     let paddles: [Paddle; 2] = [
         Paddle {
             size: PADDLE_BASE_SIZE * PADDLE_SCALE,
@@ -62,30 +93,41 @@ fn setup(
             player: Player::Two,
         },
     ];
+    let ball = Ball {
+        radius: 40.,
+        color: Color::from(YELLOW),
+    };
     commands.spawn(Camera2d);
     for paddle in paddles.into_iter() {
         commands.spawn((
             Mesh2d(meshes.add(Rectangle::from_size(paddle.size))),
             MeshMaterial2d(materials.add(paddle.color)),
+            Velocity::zero(),
             Transform::from_xyz(
                 new_paddle_x(&paddle.player, &window.resolution.width()),
                 0.0,
                 0.0,
             ),
-            Velocity::default(),
+            ColliderMassProperties::Density(0.),
+            RigidBody::KinematicVelocityBased,
+            Collider::cuboid(paddle.size.x / 2., paddle.size.y / 2.),
             paddle,
         ));
     }
     commands.spawn((
-        Mesh2d(meshes.add(Circle::new(40.))),
-        MeshMaterial2d(materials.add(Color::from(YELLOW))),
+        Mesh2d(meshes.add(Circle::new(ball.radius))),
+        MeshMaterial2d(materials.add(ball.color)),
         Transform::from_xyz(0., 0., 0.),
-        Velocity::default(),
+        Velocity::linear(Vec2::new(-BALL_SPEED, 0.)),
+        RigidBody::Dynamic,
+        Collider::ball(ball.radius),
+        GravityScale(0.),
+        ball,
     ));
 }
 
 fn resize(
-    mut paddles: Query<(&mut Transform, &Paddle), With<Velocity>>,
+    mut paddles: Query<(&mut Transform, &Paddle)>,
     mut resize_reader: MessageReader<WindowResized>,
 ) {
     for resize in resize_reader.read() {
@@ -104,48 +146,26 @@ fn handle_input(
     mut paddles: Query<(&Paddle, &mut Velocity)>,
 ) {
     for (paddle, mut velocity) in paddles.iter_mut() {
-        match paddle.player {
+        velocity.linear = match paddle.player {
             Player::One => {
                 if keyboard_input.pressed(KeyCode::KeyW) {
-                    velocity.0 = UP_VEC;
+                    UP_VEC
                 } else if keyboard_input.pressed(KeyCode::KeyS) {
-                    velocity.0 = DOWN_VEC;
+                    DOWN_VEC
                 } else {
-                    velocity.0 = ZERO_VEC;
+                    ZERO_VEC
                 }
             }
             Player::Two => {
                 if keyboard_input.pressed(KeyCode::ArrowUp) {
-                    velocity.0 = UP_VEC;
+                    UP_VEC
                 } else if keyboard_input.pressed(KeyCode::ArrowDown) {
-                    velocity.0 = DOWN_VEC;
+                    DOWN_VEC
                 } else {
-                    velocity.0 = ZERO_VEC;
+                    ZERO_VEC
                 }
             }
-        }
-    }
-}
-
-fn move_paddles(mut paddles: Query<(&Velocity, &mut Transform, &Paddle)>, window: Single<&Window>) {
-    let resolution = &window.into_inner().resolution;
-    for (velocity, mut transform, paddle) in paddles.iter_mut() {
-        let half_paddle_length = paddle.size.y / 2.;
-        let paddle_bottom = transform.translation.y - half_paddle_length;
-
-        if paddle_bottom <= -(resolution.height() / 2.) && velocity.0 == DOWN_VEC {
-            return;
-        }
-        let paddle_top = transform.translation.y + half_paddle_length;
-        if paddle_top >= (resolution.height() / 2.) && velocity.0 == UP_VEC {
-            return;
-        }
-
-        transform.translation += Vec3 {
-            x: velocity.0.x,
-            y: velocity.0.y,
-            ..default()
-        }
+        };
     }
 }
 
